@@ -18,6 +18,7 @@ class LeeCarterModel(Model):
             num_initialization: Literal["naive", "SVD"] | ParameterContainer = "SVD",
             lee_miller_fix: bool = False,
             ftol: float = 1e-7,
+            max_iterations: int = 300,
             verbose: bool = False
         ) -> None:
         super().__init__(
@@ -25,10 +26,11 @@ class LeeCarterModel(Model):
             num_initialization=num_initialization,
             lee_miller_fix=lee_miller_fix,
             ftol=ftol,
+            max_iterations=max_iterations,
             verbose=verbose
         )
 
-    def _fit(self) -> None:
+    def _fit(self) -> dict[ParamSpecification, xr.DataArray]:
         method_map = {
             "SVD": self._fit_svd,
             "poisson": self._fit_glm,
@@ -102,7 +104,7 @@ class LeeCarterModel(Model):
         slots_active_mask = xr.full_like(self.ll_history_[0], fill_value=True, dtype=bool)
         iteration = 0
 
-        while bool(slots_active_mask.any()) and iteration <= config.MAXIMUM_LC_ITERATIONS:
+        while bool(slots_active_mask.any()) and iteration <= self.max_iterations:
             iteration += 1
 
             D_pred = self._compute_deaths(ax, bx, kt)
@@ -114,13 +116,10 @@ class LeeCarterModel(Model):
             # tends to extremely overshoot for the naive initialization, the clipping
             # makes sure it stays in 'normal' values. In the SVD initialization, there's basically
             # no problem
-            ax_candidate = ax + (
-                (
-                    (self.D - num_factor * D_pred).sum(dim=config.YEAR_DIM) 
-                    / 
-                    (denom_factor * D_pred).sum(dim=config.YEAR_DIM)
-                )
-                .clip(min=-10, max=10)
+            ax_candidate = ax + self._rescale_step(
+                (self.D - num_factor * D_pred).sum(dim=config.YEAR_DIM) 
+                /
+                (denom_factor * D_pred).sum(dim=config.YEAR_DIM)
             )
             ax = xr.where(slots_active_mask, ax_candidate, ax)
 
@@ -130,13 +129,10 @@ class LeeCarterModel(Model):
                 D_pred=D_pred,
                 lambda_dispersion=lambda_dispersion
             )
-            bx_candidate = bx + (
-                (
-                    (kt * (self.D - num_factor * D_pred)).sum(dim=config.YEAR_DIM) 
-                    / 
-                    (denom_factor * D_pred * kt*kt).sum(dim=config.YEAR_DIM)
-                )
-                .clip(min=-10, max=10)
+            bx_candidate = bx + self._rescale_step(
+                (kt * (self.D - num_factor * D_pred)).sum(dim=config.YEAR_DIM) 
+                / 
+                (denom_factor * D_pred * kt*kt).sum(dim=config.YEAR_DIM)
             )
             bx_candidate_sum = bx_candidate.sum(dim=config.AGE_DIM)
             bx_candidate = bx_candidate / bx_candidate_sum
@@ -150,13 +146,10 @@ class LeeCarterModel(Model):
                 D_pred=D_pred,
                 lambda_dispersion=lambda_dispersion
             )
-            kt_candidate = kt + (
-                (
-                    (bx * (self.D - num_factor * D_pred)).sum(dim=config.AGE_DIM) 
-                    / 
-                    (denom_factor * D_pred * bx*bx).sum(dim=config.AGE_DIM)
-                )
-                .clip(min=-10, max=10)
+            kt_candidate = kt + self._rescale_step(
+                (bx * (self.D - num_factor * D_pred)).sum(dim=config.AGE_DIM) 
+                / 
+                (denom_factor * D_pred * bx*bx).sum(dim=config.AGE_DIM)
             )
             kt_candidate_mean = kt_candidate.mean(dim=config.YEAR_DIM)
             kt_candidate = kt_candidate - kt_candidate_mean
@@ -197,10 +190,10 @@ class LeeCarterModel(Model):
                 print("------------")
                 print(f"iteration {iteration}: log-change: \n {likelihood_change}")
 
-        if iteration > config.MAXIMUM_LC_ITERATIONS:
+        if iteration > self.max_iterations:
             print(
                 f"WARNING: the maximum amount of iterations " \
-                f"({config.MAXIMUM_LC_ITERATIONS}) has been reached. " \
+                f"({self.max_iterations}) has been reached. " \
                 f"The algorithm might not have converged."
             )
 

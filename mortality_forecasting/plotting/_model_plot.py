@@ -31,44 +31,56 @@ class ModelPlotter(Plotter):
         sexes = self._model._bound_dims.get(config.SEX_DIM, [None])
 
         axs = self._validate_and_normalize_axs(
-            axs, len(params) * len(sexes), ax_settings
+            axs, len(params) * len(countries), ax_settings
         )
 
-        i = 0
+        axs_idx = 0
+        line_idx = 0
         for parameter, parameter_da in params:
-            for sex in sexes:
-                current_da = (
-                    parameter_da.sel({config.SEX_DIM: sex}) 
-                    if config.SEX_DIM in parameter_da.dims 
+            # This deals with non-selected cohort parameter
+            if (
+                getattr(self._model, "_valid_cohorts_mask", None) is not None and 
+                parameter in self._model._PARAMS._get_parameter_names("cohort")
+            ):
+                parameter_da = parameter_da.where(self._model._valid_cohorts_mask)
+            
+            for country in countries:                
+                country_da = (
+                    parameter_da.sel({config.COUNTRY_DIM: country}) 
+                    if config.COUNTRY_DIM in parameter_da.dims
                     else parameter_da
                 )
-                for c_idx, country in enumerate(countries):
-                    country_da = (
-                        current_da.sel({config.COUNTRY_DIM: country}) 
-                        if config.COUNTRY_DIM in current_da.dims and country is not None
-                        else current_da
+                for sex in sexes:
+                    sex_da = (
+                        country_da.sel({config.SEX_DIM: sex}) 
+                        if config.SEX_DIM in country_da.dims
+                        else country_da
                     )
-                    x_dim = country_da.dims[0]
-                    x_axis = country_da.coords[x_dim]
+                    x_dim = sex_da.dims[0]
+                    x_axis = sex_da.coords[x_dim]
 
-                    line_defaults = {"label": country if country else None}
-                    has_countries = countries[0] is not None
+                    label = " - ".join(filter(None, [country, sex]))
+                    line_defaults = {"label": label}
                     curr_line_settings = {
-                        k: (v[c_idx] if isinstance(v, list) and has_countries else (v[i] if isinstance(v, list) else v)) 
+                        k: (v[line_idx] if isinstance(v, list) else v)
                         for k, v in line_settings.items()
                     }
-
-                    axs[i].plot(
+                    axs[axs_idx].plot(
                         x_axis, 
-                        country_da.values, 
+                        sex_da.values, 
                         **(line_defaults | curr_line_settings)
                     )
 
-                    ylabel = f"Parameter {parameter} ({sex})" if sex else f"Parameter {parameter}"
-                    axs[i].set(xlabel=x_dim, ylabel=ylabel)
-                if countries[0] is not None:
-                    axs[i].legend()
-                i += 1
+                    ax_defaults = {
+                        "xlabel": x_dim,
+                        "ylabel": f"Parameter {parameter}"
+                    }
+                    axs[axs_idx].set(**(ax_defaults | self._get_setting(ax_settings, axs_idx)))
+                    line_idx += 1
+
+                if country or sex:
+                    axs[axs_idx].legend()
+                axs_idx += 1
         return axs
 
     def plot_mortality_insample_heatmap(
@@ -81,7 +93,7 @@ class ModelPlotter(Plotter):
         countries = self._model._bound_dims.get(config.COUNTRY_DIM, [None])
         sexes = self._model._bound_dims.get(config.SEX_DIM, [None])
 
-        total_plots = len(sexes) * len(countries)
+        total_plots = len(countries) * len(sexes)
         axs = self._validate_and_normalize_axs(
             axs, total_plots, ax_settings, colorbar_settings, imshow_settings
         )
@@ -91,33 +103,32 @@ class ModelPlotter(Plotter):
 
         colorbar_settings = {"label": "Standardized mortality residuals"} | colorbar_settings
 
-        i = 0
-        for sex in sexes:
-            current_da = (
-                residuals.sel({config.SEX_DIM: sex}) 
-                if config.SEX_DIM in residuals.dims 
+        axs_idx = 0
+        for country in countries:
+            country_da = (
+                residuals.sel({config.COUNTRY_DIM: country}) 
+                if config.COUNTRY_DIM in residuals.dims
                 else residuals
             )
-            for country in countries:
-                country_da = (
-                    current_da.sel({config.COUNTRY_DIM: country}) 
-                    if config.COUNTRY_DIM in country_da.dims and country is not None
-                    else current_da
+            for sex in sexes:
+                current_da = (
+                    country_da.sel({config.SEX_DIM: sex}) 
+                    if config.SEX_DIM in country_da.dims 
+                    else country_da
                 )
 
-                title_suffix = f" - {sex}" if sex else ""
-                if country:
-                    title_suffix += f", {country}"
-                curr_ax_settings = {"title": f"In-sample Residuals{title_suffix}"} | ax_settings
+                title_suffix = " - ".join(filter(None, [country, sex]))
+                title = f"In-sample Residuals{f' - {title_suffix}' if title_suffix else ''}"
+                curr_ax_settings = {"title": title} | self._get_setting(ax_settings, axs_idx)
 
                 self._plot_heatmap_from_matrix(
-                    rates=country_da,
-                    ax=axs[i],
+                    rates=current_da,
+                    ax=axs[axs_idx],
                     ax_settings=curr_ax_settings, 
                     colorbar_settings=colorbar_settings, 
                     imshow_settings=imshow_settings
                 )
-                i += 1
+                axs_idx += 1
         return axs
 
     def plot_year_snapshot(

@@ -19,9 +19,11 @@ if TYPE_CHECKING:
 class Bootstrapper:
     def __init__(
             self,
+            in_loop_max_iterations: int | None = None,
             bootstrap_anchor: Literal["partial", "full"] = "partial",
-            return_residuals: Literal["deviance", "pearson"] | None = None
+            return_residuals: Literal["deviance", "pearson"] | None = None,
         ) -> None:
+        self.in_loop_max_iterations = in_loop_max_iterations
         self.bootstrap_anchor = bootstrap_anchor
         self.return_residuals = return_residuals
 
@@ -44,6 +46,8 @@ class Bootstrapper:
         parameters = model.parameters_
         D_pred = model.predict_in_sample() * model.E
         jump_off_anchor = model.M if self.bootstrap_anchor == "full" else None
+        if self.in_loop_max_iterations is None:
+            self.in_loop_max_iterations = model.max_iterations
 
         for loop_rng in forecaster.seed.spawn(forecaster.simulations):
             rng_sample, rng_forecast = loop_rng.spawn(2)

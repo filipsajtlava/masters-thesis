@@ -17,7 +17,8 @@ class RenshawHabermanModel(Model):
             method: Literal["poisson", "negative_binomial"],
             num_initialization: Literal["naive", "SVD"] | ParameterContainer = "SVD",
             lee_miller_fix: bool = False,
-            ftol: float = 1e-7,
+            ftol: float = 1e-12,
+            max_iterations: int = 500,
             model_type: Literal["M", "H1"] = "M",
             cohort_count_minimum: int = 5,
             verbose: bool = False
@@ -27,12 +28,13 @@ class RenshawHabermanModel(Model):
             num_initialization=num_initialization,
             lee_miller_fix=lee_miller_fix,
             ftol=ftol,
+            max_iterations=max_iterations,
             verbose=verbose
         ),
         self.model_type = model_type
         self.cohort_count_minimum = cohort_count_minimum
 
-    def _fit(self) -> None:
+    def _fit(self) -> dict[ParamSpecification, xr.DataArray]:
         method_map = {
             "poisson": self._fit_glm,
             "negative_binomial": self._fit_glm
@@ -88,7 +90,8 @@ class RenshawHabermanModel(Model):
                     )
                 }
             )
-        gc = gc.where(gc.coords[config.COHORT_DIM].isin(valid_cohorts), 0.0)
+        self._valid_cohorts_mask = gc.coords[config.COHORT_DIM].isin(valid_cohorts)
+        gc = gc.where(self._valid_cohorts_mask, 0.0)
 
         lambda_dispersion = param_init.get("lambda_dispersion", None)
         self.ll_history_ = [
@@ -102,7 +105,7 @@ class RenshawHabermanModel(Model):
         slots_active_mask = xr.full_like(self.ll_history_[0], fill_value=True, dtype=bool)
         iteration = 0
 
-        while bool(slots_active_mask.any()) and iteration <= config.MAXIMUM_LC_ITERATIONS:
+        while bool(slots_active_mask.any()) and iteration <= self.max_iterations:
             iteration += 1
 
             D_pred = self._compute_deaths(ax, bx1, kt, bx2, gc)
@@ -111,14 +114,13 @@ class RenshawHabermanModel(Model):
                 D_pred=D_pred,
                 lambda_dispersion=lambda_dispersion
             )
-            ax_candidate = ax + (
+            ax_candidate = ax + self._rescale_step(
                 (
                     (self._weights * (self.D - num_factor * D_pred)).sum(dim=config.YEAR_DIM) 
                     / 
                     (self._weights * denom_factor * D_pred).sum(dim=config.YEAR_DIM)
                 )
                 .fillna(0.0)
-                .clip(min=-10, max=10)
             )
             ax = xr.where(slots_active_mask, ax_candidate, ax)
 
@@ -128,14 +130,13 @@ class RenshawHabermanModel(Model):
                 D_pred=D_pred,
                 lambda_dispersion=lambda_dispersion
             )
-            bx1_candidate = bx1 + (
+            bx1_candidate = bx1 + self._rescale_step(
                 (
                     (self._weights * kt * (self.D - num_factor * D_pred)).sum(dim=config.YEAR_DIM) 
                     / 
                     (self._weights * denom_factor * D_pred * kt*kt).sum(dim=config.YEAR_DIM)
                 )
                 .fillna(0.0)
-                .clip(min=-10, max=10)
             )
             bx1_candidate_sum = bx1_candidate.sum(dim=config.AGE_DIM)
             bx1_candidate = bx1_candidate / bx1_candidate_sum
@@ -149,14 +150,13 @@ class RenshawHabermanModel(Model):
                 D_pred=D_pred,
                 lambda_dispersion=lambda_dispersion
             )
-            kt_candidate = kt + (
+            kt_candidate = kt + self._rescale_step(
                 (
                     (self._weights * bx1 * (self.D - num_factor * D_pred)).sum(dim=config.AGE_DIM) 
                     / 
                     (self._weights * denom_factor * D_pred * bx1*bx1).sum(dim=config.AGE_DIM)
                 )
                 .fillna(0.0)
-                .clip(min=-10, max=10)
             )
             kt_candidate_mean = kt_candidate.mean(dim=config.YEAR_DIM)
             kt_candidate = kt_candidate - kt_candidate_mean
@@ -171,7 +171,7 @@ class RenshawHabermanModel(Model):
                     D_pred=D_pred,
                     lambda_dispersion=lambda_dispersion
                 )
-                bx2_candidate = bx2 + (
+                bx2_candidate = bx2 + self._rescale_step(
                     (
                         (
                             self._weights * 
@@ -188,7 +188,6 @@ class RenshawHabermanModel(Model):
                         .sum(dim=config.YEAR_DIM)
                     )
                     .fillna(0.0)
-                    .clip(min=-10, max=10)
                 )
                 bx2_candidate_sum = bx2_candidate.sum(dim=config.AGE_DIM)
                 bx2_candidate = bx2_candidate / bx2_candidate_sum
@@ -202,7 +201,7 @@ class RenshawHabermanModel(Model):
                 D_pred=D_pred,
                 lambda_dispersion=lambda_dispersion
             )
-            gc_candidate = gc + (
+            gc_candidate = gc + self._rescale_step(
                 (
                     (self._weights * bx2 * (self.D - num_factor * D_pred))
                     .assign_coords(Cohort=self._year_coords - self._age_coords)
@@ -213,18 +212,17 @@ class RenshawHabermanModel(Model):
                     .groupby(config.COHORT_DIM).sum()
                 )
                 .fillna(0.0)
-                .clip(min=-10, max=10)
                 .sel(Cohort=gc.coords[config.COHORT_DIM])
             )
-            valid_cohorts_mask = gc.coords[config.COHORT_DIM].isin(valid_cohorts)
+
             # Constraint one
             gc_candidate_mean = ( # taking the mean of the non-zero values only
                 gc_candidate
-                .where(valid_cohorts_mask)
+                .where(self._valid_cohorts_mask)
                 .mean(dim=config.COHORT_DIM, skipna=True)
             )
             gc_candidate = xr.where(
-                valid_cohorts_mask, 
+                self._valid_cohorts_mask, 
                 gc_candidate - gc_candidate_mean,
                 0.0
             )
@@ -235,15 +233,15 @@ class RenshawHabermanModel(Model):
             y_centered = y_coords - y_coords.mean()
             trend_slope = (
                 (gc_candidate * y_centered)
-                .where(valid_cohorts_mask)
+                .where(self._valid_cohorts_mask)
                 .sum(dim=config.COHORT_DIM, skipna=True) 
                 / 
                 (y_centered ** 2)
-                .where(valid_cohorts_mask)
+                .where(self._valid_cohorts_mask)
                 .sum(dim=config.COHORT_DIM, skipna=True)
             )
             gc_candidate = xr.where(
-                valid_cohorts_mask,
+                self._valid_cohorts_mask,
                 gc_candidate - trend_slope * y_centered,
                 0.0
             )
@@ -283,10 +281,10 @@ class RenshawHabermanModel(Model):
                 print("------------")
                 print(f"iteration {iteration}: log-change: \n {likelihood_change}")
 
-        if iteration > config.MAXIMUM_LC_ITERATIONS:
+        if iteration > self.max_iterations:
             print(
                 f"WARNING: the maximum amount of iterations " \
-                f"({config.MAXIMUM_LC_ITERATIONS}) has been reached. " \
+                f"({self.max_iterations}) has been reached. " \
                 f"The algorithm might not have converged."
             )
 
@@ -307,16 +305,22 @@ class RenshawHabermanModel(Model):
             self._PARAMS.BX1: bx1,
             self._PARAMS.KT: kt,
             self._PARAMS.BX2: bx2,
-            self._PARAMS.GC: gc.where(valid_cohorts_mask, np.nan)
+            self._PARAMS.GC: gc
         }
 
     def _predict_mortalities(
             self, 
             forecasted_values: ParameterContainer
         ) -> xr.DataArray:
-        log_M_predictions = (
-            forecasted_values.static.ax + 
-            forecasted_values.static.bx * forecasted_values.period.kt
+        ax, bx1, bx2, kt, gc = (
+            forecasted_values[self._PARAMS.AX.name],
+            forecasted_values[self._PARAMS.BX1.name],
+            forecasted_values[self._PARAMS.BX2.name],
+            forecasted_values[self._PARAMS.KT.name],
+            forecasted_values[self._PARAMS.GC.name]
+        )
+        log_M_predictions = ax + bx1 * kt + bx2 * gc.sel(
+            {config.COHORT_DIM: self._year_coords - self._age_coords}
         )
         return np.exp(log_M_predictions).transpose(*config.DIM_ORDERING, missing_dims="ignore")
 

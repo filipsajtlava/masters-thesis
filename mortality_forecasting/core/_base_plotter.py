@@ -22,7 +22,7 @@ class Plotter(ABC):
             if len(axes_user_input) != axs_needed:
                 raise ValueError(
                     f"This plotting function needs {axs_needed} "
-                    f"axs, while you provided only {len(axes_user_input)}."
+                    f"axs, while you provided {len(axes_user_input)}."
                 )
             axs = list(axes_user_input)
         elif isinstance(axes_user_input, Axes):

@@ -24,15 +24,17 @@ class Model(ABC):
     def __init__(
             self,
             method: Literal["poisson", "negative_binomial"] | str,
-            num_initialization: Literal["naive", "SVD"] | ParameterContainer = "SVD",
-            lee_miller_fix: bool = False,
-            ftol: float = 1e-7,
+            num_initialization: Literal["naive", "SVD"] | ParameterContainer,
+            lee_miller_fix: bool,
+            ftol: float,
+            max_iterations: int,
             verbose: bool = False
         ) -> None:
         self.method = method
         self.num_initialization = num_initialization
         self.lee_miller_fix = lee_miller_fix
         self.ftol = ftol
+        self.max_iterations = max_iterations
         self.verbose = verbose
 
         self.family = self.FAMILY_MAP.get(method)
@@ -65,6 +67,11 @@ class Model(ABC):
         """Predicts the mortalities from the fitted parameters."""
         self._check_if_fitted()
         return self._predict_mortalities(self.parameters_)
+
+    def _rescale_step(self, step: xr.DataArray, max_step: float = 10.0) -> xr.DataArray:
+        max_val = abs(step).max()
+        factor = xr.where(max_val > max_step, max_step / max_val, 1.0)
+        return step * factor
 
     def fit(self, mortality_data: xr.Dataset) -> Self:
         self.mortality_data = self._validate_dataset(mortality_data)
@@ -150,7 +157,7 @@ class Model(ABC):
                 period=period_ds
             )
         elif isinstance(forecaster, DualForecaster):
-            forecaster.fit(self.parameters_, alpha)
+            forecaster.fit(self.parameters_)
             period_ds, cohort_ds = forecaster.forecast_parameters(steps, alpha)
             parameters = ParameterContainer(
                 static=self.parameters_.static,

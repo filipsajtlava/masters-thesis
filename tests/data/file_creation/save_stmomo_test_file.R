@@ -1,7 +1,7 @@
 library(StMoMo)
 library(here)
 
-data_dir <- here("tests", "model_benchmarks", "data")
+data_dir <- here("tests", "data")
 
 data(EWMaleData)
 write.csv(EWMaleData$Dxt, file.path(data_dir, "GBRTENW_Deaths.csv"))

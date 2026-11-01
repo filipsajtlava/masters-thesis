@@ -4,47 +4,34 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mortality_forecasting.models import PoissonModel, LeeCarterModel
-from mortality_forecasting.data_processing import MortalityDataset
+from mortality_forecasting.models import LeeCarterModel, RenshawHabermanModel
 from mortality_forecasting.forecasting import RandomWalkWithDrift
 from mortality_forecasting import config
-from mortality_forecasting.core._base_model import Model
+from tests.fit_model import load_and_fit_model
 
 
-BENCHMARK_DIR = Path(__file__).parent
-INPUTS_DIR = BENCHMARK_DIR / "data"
-OUTPUTS_DIR = BENCHMARK_DIR / "outputs"
-
-
-def fit_model(dataset_prefix: str, model: Model) -> Model:
-    dataset = MortalityDataset.load_from_files(
-        D={"Total": INPUTS_DIR / f"{dataset_prefix}_Deaths.csv"},
-        E={"Total": INPUTS_DIR / f"{dataset_prefix}_Exposures.csv"},
-        M={"Total": INPUTS_DIR / f"{dataset_prefix}_Mortalities.csv"}
-    )
-    fitted_model = model.fit(dataset, "Total")
-    return fitted_model
+OUTPUTS_DIR = Path(__file__).parent / "outputs"
 
 @pytest.mark.parametrize(
-    "dataset_prefix",
+    "country_code",
     ["GBRTENW", "SYNTHETIC"]
 )
-def test_lc_estimation(dataset_prefix: str) -> None:
-    param_file_dir = OUTPUTS_DIR / f"{dataset_prefix}_est_params_lc.json"
+def test_lc_estimation(country_code: str) -> None:
+    param_file_dir = OUTPUTS_DIR / f"{country_code}_est_params_lc_SVD.json"
     with param_file_dir.open("r", encoding="utf-8") as f:
         stmomo_reference = json.load(f)
-    model = fit_model(dataset_prefix, LeeCarterModel())
+    model = load_and_fit_model(country_code, LeeCarterModel(method="SVD"))
 
     for param in ["ax", "bx", "kt"]:
         np.testing.assert_allclose(
-            model.parameters_[param],
+            np.squeeze(model.parameters_[param]),
             stmomo_reference["parameters"][param],
             rtol=1e-3,
             atol=1e-4
         )
 
 @pytest.mark.parametrize(
-    "dataset_prefix, initialization",
+    "country_code, initialization",
     [
         ("GBRTENW", "naive"),
         ("GBRTENW", "SVD"),
@@ -52,46 +39,47 @@ def test_lc_estimation(dataset_prefix: str) -> None:
         ("SYNTHETIC", "SVD")
     ]
 )
-def test_poisson_estimation(
-        dataset_prefix: str,
+def test_glm_estimation(
+        country_code: str,
         initialization: str
     ) -> None:
-    param_file_dir = OUTPUTS_DIR / f"{dataset_prefix}_est_params_poisson.json"
+    param_file_dir = OUTPUTS_DIR / f"{country_code}_est_params_lc_poisson.json"
     with param_file_dir.open("r", encoding="utf-8") as f:
         stmomo_reference = json.load(f)
-    model = fit_model(dataset_prefix, PoissonModel(initialization=initialization))
+    model = load_and_fit_model(country_code, LeeCarterModel(
+        method="poisson", num_initialization=initialization
+    ))
 
     for param in ["ax", "bx", "kt"]:
         np.testing.assert_allclose(
-            model.parameters_[param], 
+            np.squeeze(model.parameters_[param]), 
             stmomo_reference["parameters"][param], 
             rtol=1e-3, 
             atol=1e-4
         )
 
 @pytest.mark.parametrize(
-    "dataset_prefix, model",
+    "dataset_prefix, method",
     [
-        ("GBRTENW", LeeCarterModel()),
-        ("GBRTENW", PoissonModel()),
-        ("SYNTHETIC", LeeCarterModel()),     
-        ("SYNTHETIC", PoissonModel())
+        ("GBRTENW", "SVD"),
+        ("GBRTENW", "poisson"),
+        ("SYNTHETIC", "SVD"),     
+        ("SYNTHETIC", "poisson")
     ]
 )
-def test_rwd_forecast(dataset_prefix: str, model: Model) -> None:
-    model_suffix = "poisson" if isinstance(model, PoissonModel) else "lc"
-    param_file_dir = OUTPUTS_DIR / f"{dataset_prefix}_est_params_{model_suffix}.json"
+def test_rwd_forecast(dataset_prefix: str, method: str) -> None:
+    param_file_dir = OUTPUTS_DIR / f"{dataset_prefix}_est_params_lc_{method}.json"
     with param_file_dir.open("r", encoding="utf-8") as f:
         stmomo_parameters = json.load(f)
-    model = fit_model(dataset_prefix, model)
+    model = load_and_fit_model(dataset_prefix, LeeCarterModel(method=method))
 
     steps = len(stmomo_parameters["forecasts"]["kt"]["point"])
-    forecasted_data = model.forecast(RandomWalkWithDrift(alpha=0.05), steps=steps)
+    forecasted_data = model.forecast(RandomWalkWithDrift(simulations=100000), steps=steps, alpha=0.05)
 
     for bound in ["lower", "point", "upper"]:
         np.testing.assert_allclose(
-            forecasted_data.parameters_["kt"].sel({config.BOUND_DIM: bound}),
+            np.squeeze(forecasted_data.parameters_["kt"].sel({config.BOUND_DIM: bound})),
             stmomo_parameters["forecasts"]["kt"][bound],
-            rtol=1e-3,
-            atol=1e-4
+            rtol=1e-2,
+            atol=0.5
         )

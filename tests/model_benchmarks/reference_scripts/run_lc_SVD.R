@@ -4,10 +4,10 @@ library(jsonlite)
 library(stringr)
 
 
-data_dir <- here("tests", "model_benchmarks", "data")
+data_dir <- here("tests", "data")
 output_dir <- here("tests", "model_benchmarks", "outputs")
 
-data_files <- list.files(data_dir)
+data_files <- list.files(data_dir, pattern = ".csv$")
 available_countries <- unique(str_match(data_files, "^(.+)_")[, 2])
 
 for (country_code in available_countries) {
@@ -58,7 +58,7 @@ for (country_code in available_countries) {
 
     write_json(
         estimated_parameters, 
-        file.path(output_dir, paste0(country_code, "_est_params_lc.json")), 
+        file.path(output_dir, paste0(country_code, "_est_params_lc_SVD.json")), 
         pretty = TRUE
     )
 }

@@ -32,7 +32,7 @@ def generate_synthetic_dataset(
 
     death_synthetic = exp_synthetic * mortality_synthetic
 
-    save_path = Path(__file__).parents[1] / "data"
+    save_path = Path(__file__).parents[1]
     exp_synthetic.to_csv(save_path / "SYNTHETIC_Exposures.csv")
     mortality_synthetic.to_csv(save_path / "SYNTHETIC_Mortalities.csv")
     death_synthetic.to_csv(save_path / "SYNTHETIC_Deaths.csv")

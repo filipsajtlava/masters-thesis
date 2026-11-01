@@ -39,7 +39,16 @@ class ModelParams:
             period=xr.Dataset(get_vars("period")),
             cohort=xr.Dataset(cohort_params) if cohort_params else None
         )
-        
+
+    def _get_parameter_names(
+            self, 
+            category: Literal["static", "period", "cohort"]
+        ) -> list[str]:
+        output = []
+        for param_spec in self:
+            if param_spec.category == category:
+                output.append(param_spec.name)
+        return output
 
 class LeeCarterParams(ModelParams):
     AX = ParamSpecification("ax", "$\\alpha_x$", "static", 0.0, config.AGE_DIM)

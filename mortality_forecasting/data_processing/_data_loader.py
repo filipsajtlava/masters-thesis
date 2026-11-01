@@ -119,8 +119,6 @@ class MortalityDataset:
 
         if config.COUNTRY_DIM not in da.dims and country_code != "CUSTOM":
             da = da.expand_dims({config.COUNTRY_DIM: [country_code]})
-        if config.SEX_DIM not in da.dims:
-            da = da.expand_dims({config.SEX_DIM: [config.SEX[2]]})
 
         if preprocessing:
             da = cls._preprocess_array(da)
